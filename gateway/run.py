@@ -13584,6 +13584,52 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         agent_cfg_local = user_config.get("agent") or {}
         disabled_toolsets = agent_cfg_local.get("disabled_toolsets") or None
 
+        def _merge_disabled_toolsets(current, extra):
+            merged: list[str] = []
+
+            def _push(value):
+                if not value:
+                    return
+                if value not in merged:
+                    merged.append(value)
+
+            if isinstance(current, str):
+                _push(current)
+            elif isinstance(current, (list, tuple, set)):
+                for item in current:
+                    if isinstance(item, str):
+                        _push(item)
+            elif current is not None:
+                try:
+                    for item in list(current):
+                        if isinstance(item, str):
+                            _push(item)
+                except Exception:
+                    pass
+
+            for item in extra or []:
+                if isinstance(item, str):
+                    _push(item)
+
+            return merged or None
+
+        learnables_turn = None
+        try:
+            from gateway.learnables_state import classify_learnables_turn
+
+            learnables_turn = classify_learnables_turn(
+                session_key=session_key or "",
+                channel_prompt=channel_prompt,
+                text=message,
+            )
+            if learnables_turn.disable_save_toolsets:
+                disabled_toolsets = _merge_disabled_toolsets(
+                    disabled_toolsets,
+                    ("memory", "skills"),
+                )
+        except Exception:
+            learnables_turn = None
+
         display_config = user_config.get("display", {})
         if not isinstance(display_config, dict):
             display_config = {}
@@ -14352,6 +14398,10 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             event_channel_prompt = (channel_prompt or "").strip()
             if event_channel_prompt:
                 combined_ephemeral = (combined_ephemeral + "\n\n" + event_channel_prompt).strip()
+            if learnables_turn and getattr(learnables_turn, "prompt_note", ""):
+                combined_ephemeral = (
+                    combined_ephemeral + "\n\n" + learnables_turn.prompt_note
+                ).strip()
             if self._ephemeral_system_prompt:
                 combined_ephemeral = (combined_ephemeral + "\n\n" + self._ephemeral_system_prompt).strip()
 

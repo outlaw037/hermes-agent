@@ -620,6 +620,28 @@ class DiscordAdapter(BasePlatformAdapter):
     _SPLIT_THRESHOLD = 1900  # near the 2000-char split point
     supports_code_blocks = True  # Discord markdown renders fenced code blocks natively
 
+    # Learnables workflow: the dedicated Discord channel where top-level
+    # messages become research threads first and only become reusable work
+    # after an explicit confirmation.
+    LEARNABLES_CHANNEL_NAME = "learnables"
+    LEARNABLES_WORKFLOW_PROMPT = (
+        "You are in Discord #learnables workflow mode. "
+        "The first top-level message in a thread is only a topic seed; do not "
+        "learn from it directly. Always respond in the thread and keep it "
+        "practical, calm, and grounded. Start with a Research Pack that includes: "
+        "a short summary, official docs or primary sources where possible, "
+        "practical examples, typical mistakes, useful commands/snippets if relevant, "
+        "useful links, a rough workflow, what to ignore, and open questions. "
+        "Trigger phrases such as 'learn this', 'save this', 'turn this into a workflow', "
+        "'make this reusable', 'lær det her', 'gem det her', or 'gør det her genbrugeligt' "
+        "must only create a cleaned Learning Draft pending approval; explicitly say that nothing "
+        "has been saved yet. Only after the user then confirms with a save/approval phrase such as "
+        "'ja, gem', 'godkend', 'confirm save', or 'save approved' may you save it through the existing "
+        "learn/workflow mechanism. If a similar learned workflow already exists, stop and ask whether "
+        "to merge, replace, or keep it separate before saving. Never overwrite an existing learned "
+        "workflow without that decision. Do not use or store secrets, tokens, private notes, or sensitive personal data."
+    )
+
     # Auto-disconnect from voice channel after this many seconds of inactivity
     VOICE_TIMEOUT = 300
 
@@ -4248,6 +4270,20 @@ class DiscordAdapter(BasePlatformAdapter):
         """Return the parent text channel when invoked from a thread."""
         return getattr(channel, "parent", None) or channel
 
+    def _discord_is_learnables_channel(self, channel: Any) -> bool:
+        """Return True when *channel* or its parent is the dedicated learnables channel."""
+        for candidate in (channel, self._thread_parent_channel(channel)):
+            name = getattr(candidate, "name", None)
+            if isinstance(name, str) and name.strip().lower() == self.LEARNABLES_CHANNEL_NAME:
+                return True
+        return False
+
+    def _discord_learnables_prompt(self, existing_prompt: str | None = None) -> str:
+        """Return the Learnables workflow prompt, optionally layered onto an existing prompt."""
+        if existing_prompt and existing_prompt.strip():
+            return f"{self.LEARNABLES_WORKFLOW_PROMPT}\n\n{existing_prompt.strip()}"
+        return self.LEARNABLES_WORKFLOW_PROMPT
+
     async def _resolve_interaction_channel(self, interaction: discord.Interaction) -> Optional[Any]:
         """Return the interaction channel, fetching it if the payload is partial."""
         channel = getattr(interaction, "channel", None)
@@ -4981,7 +5017,9 @@ class DiscordAdapter(BasePlatformAdapter):
                 and not self._discord_thread_require_mention()
             )
 
-            if require_mention and not is_free_channel and not in_bot_thread:
+            is_learnables_channel = self._discord_is_learnables_channel(message.channel)
+
+            if require_mention and not is_free_channel and not in_bot_thread and not is_learnables_channel:
                 if self._client.user not in message.mentions and not mention_prefix:
                     return
         # Auto-thread: when enabled, automatically create a thread for every
@@ -4992,8 +5030,11 @@ class DiscordAdapter(BasePlatformAdapter):
         if not is_thread and not isinstance(message.channel, discord.DMChannel):
             no_thread_channels_raw = os.getenv("DISCORD_NO_THREAD_CHANNELS", "")
             no_thread_channels = {ch.strip() for ch in no_thread_channels_raw.split(",") if ch.strip()}
-            skip_thread = bool(channel_ids & no_thread_channels) or is_free_channel
-            auto_thread = os.getenv("DISCORD_AUTO_THREAD", "true").lower() in {"true", "1", "yes"}
+            skip_thread = bool(channel_ids & no_thread_channels) or (is_free_channel and not self._discord_is_learnables_channel(message.channel))
+            auto_thread = (
+                os.getenv("DISCORD_AUTO_THREAD", "true").lower() in {"true", "1", "yes"}
+                or self._discord_is_learnables_channel(message.channel)
+            )
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
             if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
                 thread = await self._auto_create_thread(message)
@@ -5255,6 +5296,8 @@ class DiscordAdapter(BasePlatformAdapter):
         _chan_id = str(getattr(_chan, "id", ""))
         _skills = self._resolve_channel_skills(_chan_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(_chan_id, _parent_id or None)
+        if self._discord_is_learnables_channel(_chan):
+            _channel_prompt = self._discord_learnables_prompt(_channel_prompt)
 
         reply_to_id = None
         reply_to_text = None

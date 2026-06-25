@@ -16,6 +16,7 @@ from tests.e2e.conftest import (
     get_response_text,
     make_discord_message,
     make_fake_dm_channel,
+    make_fake_text_channel,
     make_fake_thread,
 )
 
@@ -105,6 +106,74 @@ class TestAutoThreadingPreservesCommand:
         response = get_response_text(discord_adapter)
         assert response is not None
         assert "/new" in response
+
+
+class TestLearnablesWorkflow:
+    async def test_learnables_topic_seed_auto_threads_and_sets_research_prompt(
+        self, discord_adapter
+    ):
+        """A top-level message in #learnables should always open a thread and get the Learnables prompt."""
+        learnables_channel = make_fake_text_channel(name="learnables")
+        fake_thread = make_fake_thread(
+            thread_id=90011,
+            name="workflow seed",
+            parent=learnables_channel,
+        )
+        msg = make_discord_message(
+            content="Research this rough idea for me",
+            channel=learnables_channel,
+            mentions=[],
+        )
+        msg.create_thread = AsyncMock(return_value=fake_thread)
+        discord_adapter.handle_message = AsyncMock()
+        discord_adapter._text_batch_delay_seconds = 0
+        discord_adapter._discord_history_backfill = lambda: False
+
+        await dispatch(discord_adapter, msg)
+
+        msg.create_thread.assert_awaited_once()
+        event = discord_adapter.handle_message.await_args.args[0]
+        assert event.source.chat_id == str(fake_thread.id)
+        assert event.source.chat_type == "thread"
+        assert event.channel_prompt is not None
+        prompt = event.channel_prompt.lower()
+        assert "learnables workflow mode" in prompt
+        assert "topic seed" in prompt
+        assert "research pack" in prompt
+        assert "do not learn from it directly" in prompt
+        assert "pending approval" in prompt
+        assert "nothing has been saved yet" in prompt
+        assert "confirm save" in prompt
+
+    async def test_learnables_thread_keeps_prompt_without_rethreading(self, discord_adapter):
+        """Messages inside an existing #learnables thread should stay in the thread and use the same prompt."""
+        learnables_channel = make_fake_text_channel(name="learnables")
+        thread = make_fake_thread(
+            thread_id=90012,
+            name="workflow review",
+            parent=learnables_channel,
+        )
+        msg = make_discord_message(
+            content="learn this",
+            channel=thread,
+            mentions=[],
+        )
+        msg.create_thread = AsyncMock()
+        discord_adapter.handle_message = AsyncMock()
+        discord_adapter._text_batch_delay_seconds = 0
+        discord_adapter._discord_history_backfill = lambda: False
+
+        await dispatch(discord_adapter, msg)
+
+        msg.create_thread.assert_not_called()
+        event = discord_adapter.handle_message.await_args.args[0]
+        assert event.source.chat_id == str(thread.id)
+        assert event.source.chat_type == "thread"
+        assert event.channel_prompt is not None
+        prompt = event.channel_prompt.lower()
+        assert "learnables workflow mode" in prompt
+        assert "cleaned learning draft" in prompt
+        assert "existing learned workflow" in prompt
 
 
 class TestRepliedToMediaDispatch:
